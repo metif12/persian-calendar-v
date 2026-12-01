@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- CI: keep the downloaded V release archive out of the Android source bundle.
+
 ### Planned
 
 - See [ROADMAP.md](ROADMAP.md) for v0.2 and beyond.
