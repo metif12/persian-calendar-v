@@ -1,0 +1,156 @@
+name: build-release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  test:
+    name: Unit tests (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install latest stable V
+        run: |
+          set -euo pipefail
+          V_VERSION=$(gh api repos/vlang/v/releases/latest --jq .tag_name)
+          echo "Latest V release: $V_VERSION"
+          echo "V_VERSION=$V_VERSION" >> "$GITHUB_ENV"
+          curl -fsSL -o v-release.zip "https://github.com/vlang/v/releases/download/${V_VERSION}/v_linux.zip"
+          unzip -q -o v-release.zip -d "$HOME"
+          echo "$HOME/v" >> "$GITHUB_PATH"
+
+      - name: Install ui2
+        run: |
+          mkdir -p "$HOME/.vmodules"
+          git clone --depth 1 https://github.com/vlang/ui2.git "$HOME/.vmodules/ui2"
+          git -C "$HOME/.vmodules/ui2" log -1 --oneline
+
+      - name: Install Linux graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Run tests
+        run: v -enable-globals -d ui2_custom_rendering test .
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-amd64
+            output: persian-calendar-v-linux-amd64
+            command: v -enable-globals -d ui2_custom_rendering -o persian-calendar-v-linux-amd64 .
+            apt: true
+          - os: windows-latest
+            name: windows-amd64
+            output: persian-calendar-v-windows-amd64.exe
+            command: v -enable-globals -d ui2_custom_rendering -o persian-calendar-v-windows-amd64.exe .
+            apt: false
+          - os: ubuntu-latest
+            name: android-source
+            output: persian-calendar-v-android-source.tar.gz
+            command: >-
+              tar -czf "$RUNNER_TEMP/persian-calendar-v-android-source.tar.gz"
+              --exclude=.git --exclude="*.log" . &&
+              mv "$RUNNER_TEMP/persian-calendar-v-android-source.tar.gz" .
+            apt: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install latest stable V
+        run: |
+          set -euo pipefail
+          V_VERSION=$(gh api repos/vlang/v/releases/latest --jq .tag_name)
+          echo "Latest V release: $V_VERSION"
+          echo "V_VERSION=$V_VERSION" >> "$GITHUB_ENV"
+          case "${{ runner.os }}" in
+            Linux) asset=v_linux.zip ;;
+            Windows) asset=v_windows.zip ;;
+          esac
+          curl -fsSL -o v-release.zip "https://github.com/vlang/v/releases/download/${V_VERSION}/${asset}"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            DEST=$(cygpath -w "$HOME")
+            powershell -NoProfile -Command "Expand-Archive -Force v-release.zip -DestinationPath '$DEST'"
+          else
+            unzip -q -o v-release.zip -d "$HOME"
+          fi
+          echo "$HOME/v" >> "$GITHUB_PATH"
+
+      - name: Install ui2
+        run: |
+          mkdir -p "$HOME/.vmodules"
+          git clone --depth 1 https://github.com/vlang/ui2.git "$HOME/.vmodules/ui2"
+          git -C "$HOME/.vmodules/ui2" log -1 --oneline
+
+      - name: Install Linux graphics dependencies
+        if: matrix.apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Build
+        run: ${{ matrix.command }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: persian-calendar-v-${{ matrix.name }}
+          path: ${{ matrix.output }}
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: persian-calendar-v-*
+          path: dist
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            Cross-platform Persian (Jalali) calendar built in V with the ui2 custom renderer.
+
+            Assets:
+            - `persian-calendar-v-linux-amd64` — native Linux binary (gg renderer).
+            - `persian-calendar-v-windows-amd64.exe` — native Windows binary (gg renderer).
+            - `persian-calendar-v-android-source.tar.gz` — source + Android build recipe. An installable APK needs the JNI/Gradle wrapper described in `android/README.md`; it is not cross-compiled here yet.
+
+            Unit tests run in CI before these artifacts are built.

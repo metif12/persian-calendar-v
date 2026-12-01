@@ -1,0 +1,15 @@
+# V build outputs
+*.exe
+persian-calendar
+persian-calendar-v-linux-amd64
+persian-calendar-v-windows-amd64.exe
+*.o
+*.a
+*.so
+
+# V / editor caches
+.v_*
+*.tmp
+*.log
+.vscode/
+.idea/
